@@ -72,9 +72,9 @@ Private Const CUR_BLOB_VERSION           As Byte = &H2
 
 Private Type HMAC_INFO
     HashAlgId As Long
-    pbInnerString As Long
+    pbInnerString As LongPtr
     cbInnerString As Long
-    pbOuterString As Long
+    pbOuterString As LongPtr
     cbOuterString As Long
 End Type
 
