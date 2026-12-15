@@ -1,6 +1,6 @@
 Attribute VB_Name = "WebHelpers"
 ''
-' WebHelpers v4.4.0
+' WebHelpers v4.5.0
 ' (c) Tim Hall - https://github.com/VBA-tools/VBA-Web
 '
 ' Contains general-purpose helpers that are used throughout VBA-Web. Includes:
@@ -20,7 +20,7 @@ Attribute VB_Name = "WebHelpers"
 ' 11001 - Error during conversion
 ' 11002 - No matching converter has been registered
 ' 11003 - Error while getting url parts
-' 11004 - Error generating secure random bytes
+' 11004 - Cryptography error
 '
 ' @module WebHelpers
 ' @author tim.hall.engr@gmail.com
@@ -106,7 +106,12 @@ Const AUTOPROXY_DETECT_TYPE_DNS = 2
 ' === Cryptography Headers
 #If Not Mac Then
 Private Declare PtrSafe Function web_BCryptGenRandom Lib "bcrypt.dll" Alias "BCryptGenRandom" (ByVal web_hAlgorithm As LongPtr, ByVal web_pbBuffer As LongPtr, ByVal web_cbBuffer As Long, ByVal web_dwFlags As Long) As Long
+Private Declare PtrSafe Function web_BCryptHash Lib "bcrypt.dll" Alias "BCryptHash" (ByVal web_hAlgorithm As LongPtr, ByVal web_pbSecret As LongPtr, ByVal web_cbSecret As Long, ByVal web_pbInput As LongPtr, ByVal web_cbInput As Long, ByVal web_pbOutput As LongPtr, ByVal web_cbOutput As Long) As Long
 Private Const BCRYPT_USE_SYSTEM_PREFERRED_RNG As Long = &H2
+Private Const BCRYPT_MD5_ALG_HANDLE As LongPtr = &H21
+Private Const BCRYPT_SHA256_ALG_HANDLE As LongPtr = &H41
+Private Const BCRYPT_HMAC_SHA1_ALG_HANDLE As LongPtr = &HA1
+Private Const BCRYPT_HMAC_SHA256_ALG_HANDLE As LongPtr = &HB1
 #Else
 Private Declare PtrSafe Function web_ccRandomGenerateBytes Lib "/usr/lib/system/libcommonCrypto.dylib" Alias "CCRandomGenerateBytes" (ByVal web_Bytes As LongPtr, ByVal web_Count As LongPtr) As Long
 Private Declare PtrSafe Sub web_ccMd5 Lib "/usr/lib/system/libcommonCrypto.dylib" Alias "CC_MD5" (ByVal web_Data As LongPtr, ByVal web_Len As Long, ByVal web_Hash As LongPtr)
@@ -1797,41 +1802,32 @@ Public Function HMACSHA1(Text As String, Secret As String, Optional Format As Vb
     Dim web_TextBytes() As Byte
     Dim web_SecretBytes() As Byte
     Dim web_HashBytes() As Byte
+    Dim web_TextPtr As LongPtr
+    Dim web_TextLength As Long
+    Dim web_SecretPtr As LongPtr
+    Dim web_SecretLength As Long
     
     ' Text & secret are UTF-8 on all platforms.
     web_TextBytes = StringToUtf8Bytes(Text)
     web_SecretBytes = StringToUtf8Bytes(Secret)
+    web_TextLength = UBound(web_TextBytes) - LBound(web_TextBytes) + 1
+    web_SecretLength = UBound(web_SecretBytes) - LBound(web_SecretBytes) + 1
+    If web_TextLength > 0 Then web_TextPtr = VarPtr(web_TextBytes(LBound(web_TextBytes)))           ' Empty text: null pointer (length 0).
+    If web_SecretLength > 0 Then web_SecretPtr = VarPtr(web_SecretBytes(LBound(web_SecretBytes)))   ' Empty secret: null pointer (length 0).
     
-#If Mac Then
-    Dim web_TextPtr As LongPtr
-    Dim web_SecretPtr As LongPtr
-    
-    If UBound(web_TextBytes) >= 0 Then web_TextPtr = VarPtr(web_TextBytes(0))         ' Empty text: null pointer (length 0).
-    If UBound(web_SecretBytes) >= 0 Then web_SecretPtr = VarPtr(web_SecretBytes(0))   ' Empty secret: null pointer (length 0).
-    
+    ' Hash bytes.
     ReDim web_HashBytes(0 To 19)
-    web_ccHmac web_kCCHmacAlgSHA1, web_SecretPtr, UBound(web_SecretBytes) + 1, web_TextPtr, UBound(web_TextBytes) + 1, VarPtr(web_HashBytes(0))
+#If Mac Then
+    web_ccHmac web_kCCHmacAlgSHA1, web_SecretPtr, web_SecretLength, web_TextPtr, web_TextLength, VarPtr(web_HashBytes(0))
 #Else
-    Dim web_Crypto As Object
-    
-    ' Attempt to create system object. This will error if .NET Framework 3.5 is not available.
-    On Error Resume Next
-        Set web_Crypto = CreateObject("System.Security.Cryptography.HMACSHA1")
-    On Error GoTo 0
-    
-    If web_Crypto Is Nothing Then
-        ' If .NET Framework is unavailable, use WebCrypto class to perform hash.
-        Set web_Crypto = New WebCrypto
-        web_Crypto.InitHMAC web_SecretBytes
-        web_HashBytes = web_Crypto.HMACSHA1(web_TextBytes)
-    Else
-        web_Crypto.Key = web_SecretBytes
-        web_HashBytes = web_Crypto.ComputeHash_2(web_TextBytes)
+    Dim web_Status As Long
+    web_Status = web_BCryptHash(BCRYPT_HMAC_SHA1_ALG_HANDLE, web_SecretPtr, web_SecretLength, web_TextPtr, web_TextLength, VarPtr(web_HashBytes(0)), UBound(web_HashBytes) + 1)
+    If Not (web_Status = 0) Then
+        LogError "Error computing hash (status 0x" & VBA.Hex$(web_Status) & ")", "HMACSHA1", 11004
+        Err.Raise 11004 + vbObjectError, "HMACSHA1", "Error computing hash (status 0x" & VBA.Hex$(web_Status) & ")"
     End If
-    
-    Set web_Crypto = Nothing
 #End If
-
+    
     ' Return in desired format.
     HMACSHA1 = web_EncodeBytes(web_HashBytes, Format, "HMACSHA1")
     Erase web_TextBytes: Erase web_SecretBytes: Erase web_HashBytes
@@ -1857,39 +1853,30 @@ Public Function HMACSHA256(Text As String, Secret As String, Optional Format As 
     Dim web_TextBytes() As Byte
     Dim web_SecretBytes() As Byte
     Dim web_HashBytes() As Byte
+    Dim web_TextPtr As LongPtr
+    Dim web_TextLength As Long
+    Dim web_SecretPtr As LongPtr
+    Dim web_SecretLength As Long
     
     ' Text & secret are UTF-8 on all platforms.
     web_TextBytes = StringToUtf8Bytes(Text)
     web_SecretBytes = StringToUtf8Bytes(Secret)
+    web_TextLength = UBound(web_TextBytes) - LBound(web_TextBytes) + 1
+    web_SecretLength = UBound(web_SecretBytes) - LBound(web_SecretBytes) + 1
+    If web_TextLength > 0 Then web_TextPtr = VarPtr(web_TextBytes(LBound(web_TextBytes)))           ' Empty text: null pointer (length 0).
+    If web_SecretLength > 0 Then web_SecretPtr = VarPtr(web_SecretBytes(LBound(web_SecretBytes)))   ' Empty secret: null pointer (length 0).
     
-#If Mac Then
-    Dim web_TextPtr As LongPtr
-    Dim web_SecretPtr As LongPtr
-    
-    If UBound(web_TextBytes) >= 0 Then web_TextPtr = VarPtr(web_TextBytes(0))         ' Empty text: null pointer (length 0).
-    If UBound(web_SecretBytes) >= 0 Then web_SecretPtr = VarPtr(web_SecretBytes(0))   ' Empty secret: null pointer (length 0).
-    
+    ' Hash bytes.
     ReDim web_HashBytes(0 To 31)
-    web_ccHmac web_kCCHmacAlgSHA256, web_SecretPtr, UBound(web_SecretBytes) + 1, web_TextPtr, UBound(web_TextBytes) + 1, VarPtr(web_HashBytes(0))
+#If Mac Then
+    web_ccHmac web_kCCHmacAlgSHA256, web_SecretPtr, web_SecretLength, web_TextPtr, web_TextLength, VarPtr(web_HashBytes(0))
 #Else
-    Dim web_Crypto As Object
-    
-    ' Attempt to create system object. This will error if .NET Framework 3.5 is not available.
-    On Error Resume Next
-        Set web_Crypto = CreateObject("System.Security.Cryptography.HMACSHA256")
-    On Error GoTo 0
-    
-    If web_Crypto Is Nothing Then
-        ' If .NET Framework is unavailable, use WebCrypto class to perform hash.
-        Set web_Crypto = New WebCrypto
-        web_Crypto.InitHMAC web_SecretBytes
-        web_HashBytes = web_Crypto.HMACSHA256(web_TextBytes)
-    Else
-        web_Crypto.Key = web_SecretBytes
-        web_HashBytes = web_Crypto.ComputeHash_2(web_TextBytes)
+    Dim web_Status As Long
+    web_Status = web_BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE, web_SecretPtr, web_SecretLength, web_TextPtr, web_TextLength, VarPtr(web_HashBytes(0)), UBound(web_HashBytes) + 1)
+    If Not (web_Status = 0) Then
+        LogError "Error computing hash (status 0x" & VBA.Hex$(web_Status) & ")", "HMACSHA256", 11004
+        Err.Raise 11004 + vbObjectError, "HMACSHA256", "Error computing hash (status 0x" & VBA.Hex$(web_Status) & ")"
     End If
-    
-    Set web_Crypto = Nothing
 #End If
 
     ' Return in desired format.
@@ -1918,6 +1905,8 @@ Public Function MD5(BytesOrText As Variant, Optional Format As VbWebEncoding = v
     ' Variables.
     Dim web_InputBytes() As Byte
     Dim web_HashBytes() As Byte
+    Dim web_InputLength As Long
+    Dim web_InputPtr As LongPtr
     
     ' Normalise input. Text is hashed as UTF-8 on all platforms.
     Select Case VBA.VarType(BytesOrText)
@@ -1928,32 +1917,20 @@ Public Function MD5(BytesOrText As Variant, Optional Format As VbWebEncoding = v
     Case Else
         Err.Raise 5, "MD5", "'BytesOrText' variable must be of type {Byte()} or {String}."  ' Invalid procedure call or argument
     End Select
+    web_InputLength = UBound(web_InputBytes) - LBound(web_InputBytes) + 1
+    If web_InputLength > 0 Then web_InputPtr = VarPtr(web_InputBytes(LBound(web_InputBytes)))  ' Empty input: null pointer (length 0).
     
     ' Hash bytes.
-#If Mac Then
-    Dim web_InputPtr As LongPtr
-    
-    If UBound(web_InputBytes) >= 0 Then web_InputPtr = VarPtr(web_InputBytes(0)) ' Empty input: null pointer (length 0).
-    
     ReDim web_HashBytes(0 To 15)
-    web_ccMd5 web_InputPtr, UBound(web_InputBytes) + 1, VarPtr(web_HashBytes(0))
+#If Mac Then
+    web_ccMd5 web_InputPtr, web_InputLength, VarPtr(web_HashBytes(0))
 #Else
-    Dim web_Crypto As Object
-    
-    ' Attempt to create system object. This will error if .NET Framework 3.5 is not available.
-    On Error Resume Next
-        Set web_Crypto = CreateObject("System.Security.Cryptography.MD5CryptoServiceProvider")
-    On Error GoTo 0
-    
-    If web_Crypto Is Nothing Then
-        ' If .NET Framework is unavailable, use WebCrypto class to perform hash.
-        Set web_Crypto = New WebCrypto
-        web_HashBytes = web_Crypto.MD5(web_InputBytes)
-    Else
-        web_HashBytes = web_Crypto.ComputeHash_2(web_InputBytes)
+    Dim web_Status As Long
+    web_Status = web_BCryptHash(BCRYPT_MD5_ALG_HANDLE, 0, 0, web_InputPtr, web_InputLength, VarPtr(web_HashBytes(0)), UBound(web_HashBytes) + 1)
+    If Not (web_Status = 0) Then
+        LogError "Error computing hash (status 0x" & VBA.Hex$(web_Status) & ")", "MD5", 11004
+        Err.Raise 11004 + vbObjectError, "MD5", "Error computing hash (status 0x" & VBA.Hex$(web_Status) & ")"
     End If
-    
-    Set web_Crypto = Nothing
 #End If
     
     ' Return in desired format.
@@ -1972,6 +1949,8 @@ End Function
 Public Function SHA256(BytesOrText As Variant, Optional Format As VbWebEncoding = vbWebEncodingHex) As Variant
     Dim web_InputBytes() As Byte
     Dim web_HashBytes() As Byte
+    Dim web_InputLength As Long
+    Dim web_InputPtr As LongPtr
     
     ' Normalise input. Text is hashed as UTF-8 on all platforms.
     Select Case VBA.VarType(BytesOrText)
@@ -1982,31 +1961,20 @@ Public Function SHA256(BytesOrText As Variant, Optional Format As VbWebEncoding 
     Case Else
         Err.Raise 5, "SHA256", "'BytesOrText' must be of type {Byte()} or {String}." ' Invalid procedure call or argument.
     End Select
+    web_InputLength = UBound(web_InputBytes) - LBound(web_InputBytes) + 1
+    If web_InputLength > 0 Then web_InputPtr = VarPtr(web_InputBytes(LBound(web_InputBytes)))  ' Empty input: null pointer (length 0).
     
-#If Mac Then
-    Dim web_InputPtr As LongPtr
-    
-    If UBound(web_InputBytes) >= 0 Then web_InputPtr = VarPtr(web_InputBytes(0)) ' Empty input: null pointer (length 0).
-    
+    ' Hash bytes.
     ReDim web_HashBytes(0 To 31)
-    web_ccSha256 web_InputPtr, UBound(web_InputBytes) + 1, VarPtr(web_HashBytes(0))
+#If Mac Then
+    web_ccSha256 web_InputPtr, web_InputLength, VarPtr(web_HashBytes(0))
 #Else
-    Dim web_Crypto As Object
-    
-    ' Attempt to create system object. This will error if .NET Framework 3.5 is not available.
-    On Error Resume Next
-        Set web_Crypto = CreateObject("System.Security.Cryptography.SHA256Managed")
-    On Error GoTo 0
-    
-    If web_Crypto Is Nothing Then
-        ' If .NET Framework is unavailable, use WebCrypto class to perform hash.
-        Set web_Crypto = New WebCrypto
-        web_HashBytes = web_Crypto.SHA256(web_InputBytes)
-    Else
-        web_HashBytes = web_Crypto.ComputeHash_2(web_InputBytes)
+    Dim web_Status As Long
+    web_Status = web_BCryptHash(BCRYPT_SHA256_ALG_HANDLE, 0, 0, web_InputPtr, web_InputLength, VarPtr(web_HashBytes(0)), UBound(web_HashBytes) + 1)
+    If Not (web_Status = 0) Then
+        LogError "Error computing hash (status 0x" & VBA.Hex$(web_Status) & ")", "SHA256", 11004
+        Err.Raise 11004 + vbObjectError, "SHA256", "Error computing hash (status 0x" & VBA.Hex$(web_Status) & ")"
     End If
-    
-    Set web_Crypto = Nothing
 #End If
 
     ' Return in desired format.
@@ -2026,7 +1994,6 @@ End Function
 Public Function SecureRandomHex(ByVal ByteCount As Long) As String
     Dim web_Bytes() As Byte
     Dim web_Status As Long
-    Dim web_ErrorDescription As String
     
     If ByteCount < 1 Then Err.Raise 5, "SecureRandomHex", "ByteCount must be 1 or greater." ' Invalid procedure call or argument.
     ReDim web_Bytes(0 To ByteCount - 1)
@@ -2036,10 +2003,9 @@ Public Function SecureRandomHex(ByVal ByteCount As Long) As String
 #Else
     web_Status = web_BCryptGenRandom(0, VarPtr(web_Bytes(0)), ByteCount, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
 #End If
-    If web_Status <> 0 Then
-        web_ErrorDescription = "Error generating secure random bytes (status 0x" & VBA.Hex$(web_Status) & ")"
-        LogError web_ErrorDescription, "SecureRandomHex", 11004
-        Err.Raise 11004 + vbObjectError, "SecureRandomHex", web_ErrorDescription
+    If Not (web_Status = 0) Then
+        LogError "Error generating secure random bytes (status 0x" & VBA.Hex$(web_Status) & ")", "SecureRandomHex", 11004
+        Err.Raise 11004 + vbObjectError, "SecureRandomHex", "Error generating secure random bytes (status 0x" & VBA.Hex$(web_Status) & ")"
     End If
     
     SecureRandomHex = BytesToHex(web_Bytes)
@@ -2124,24 +2090,6 @@ Public Function StringToAnsiBytes(web_Text As String) As Byte()
 End Function
 
 ''
-' Encode hash/byte output in the requested format.
-''
-Private Function web_EncodeBytes(web_Bytes() As Byte, ByVal web_Format As VbWebEncoding, ByVal web_Source As String) As Variant
-    Select Case web_Format
-    Case vbWebEncodingHex
-        web_EncodeBytes = BytesToHex(web_Bytes)
-    Case vbWebEncodingBase64
-        web_EncodeBytes = web_BytesToBase64(web_Bytes)
-    Case vbWebEncodingBase64Url
-        web_EncodeBytes = VBA.Replace(VBA.Replace(VBA.Replace(web_BytesToBase64(web_Bytes), "+", "-"), "/", "_"), "=", vbNullString)
-    Case vbWebEncodingBytes
-        web_EncodeBytes = web_Bytes
-    Case Else
-        Err.Raise 5, web_Source, "'Format' must be vbWebEncodingHex, vbWebEncodingBase64, vbWebEncodingBase64Url or vbWebEncodingBytes." ' Invalid procedure call or argument.
-    End Select
-End Function
-
-''
 ' Encode byte array to base64 string.
 '
 ' @method web_BytesToBase64
@@ -2213,6 +2161,24 @@ Private Function web_Base64ToBytes(ByVal web_Encoded As String) As Byte()
         End If
     Next web_Index
     web_Base64ToBytes = web_Bytes
+End Function
+
+''
+' Encode hash/byte output in the requested format.
+''
+Private Function web_EncodeBytes(web_Bytes() As Byte, ByVal web_Format As VbWebEncoding, ByVal web_Source As String) As Variant
+    Select Case web_Format
+    Case vbWebEncodingHex
+        web_EncodeBytes = BytesToHex(web_Bytes)
+    Case vbWebEncodingBase64
+        web_EncodeBytes = web_BytesToBase64(web_Bytes)
+    Case vbWebEncodingBase64Url
+        web_EncodeBytes = VBA.Replace(VBA.Replace(VBA.Replace(web_BytesToBase64(web_Bytes), "+", "-"), "/", "_"), "=", vbNullString)
+    Case vbWebEncodingBytes
+        web_EncodeBytes = web_Bytes
+    Case Else
+        Err.Raise 5, web_Source, "'Format' must be vbWebEncodingHex, vbWebEncodingBase64, vbWebEncodingBase64Url or vbWebEncodingBytes." ' Invalid procedure call or argument.
+    End Select
 End Function
 
 ' ============================================= '
