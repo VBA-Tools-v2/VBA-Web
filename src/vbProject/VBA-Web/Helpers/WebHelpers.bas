@@ -65,7 +65,7 @@ Option Private Module
 #If Not Mac Then
 
 Private Declare PtrSafe Sub AutoProxy_CopyMemory Lib "kernel32" Alias "RtlMoveMemory" (ByVal AutoProxy_lpDest As LongPtr, ByVal AutoProxy_lpSource As LongPtr, ByVal AutoProxy_cbCopy As Long)
-Private Declare PtrSafe Function AutoProxy_SysAllocString Lib "oleaut32" Alias "SysAllocString" (ByVal AutoProxy_pwsz As LongPtr) As LongPtr
+Private Declare PtrSafe Function AutoProxy_lstrlenW Lib "kernel32" Alias "lstrlenW" (ByVal AutoProxy_lpString As LongPtr) As Long
 Private Declare PtrSafe Function AutoProxy_GlobalFree Lib "kernel32" Alias "GlobalFree" (ByVal AutoProxy_p As LongPtr) As LongPtr
 Private Declare PtrSafe Function AutoProxy_GetIEProxy Lib "WinHTTP.dll" Alias "WinHttpGetIEProxyConfigForCurrentUser" (ByRef AutoProxy_proxyConfig As AUTOPROXY_IE_PROXY_CONFIG) As Long
 Private Declare PtrSafe Function AutoProxy_GetProxyForUrl Lib "WinHTTP.dll" Alias "WinHttpGetProxyForUrl" (ByVal AutoProxy_hSession As LongPtr, ByVal AutoProxy_pszUrl As LongPtr, ByRef AutoProxy_pAutoProxyOptions As AUTOPROXY_OPTIONS, ByRef AutoProxy_pProxyInfo As AUTOPROXY_INFO) As Long
@@ -2237,19 +2237,10 @@ End Function
 ' @param[out] {String} ProxyBypass
 ''
 Public Sub GetAutoProxy(ByVal Url As String, ByRef ProxyServer As String, ByRef ProxyBypass As String)
-#If Mac Then
-    ' (Windows only)
-#ElseIf VBA7 Then
+#If Not Mac Then
     Dim AutoProxy_ProxyStringPtr As LongPtr
-    Dim AutoProxy_ptr As LongPtr
+    Dim AutoProxy_Length As Long
     Dim AutoProxy_hSession As LongPtr
-#Else
-    Dim AutoProxy_ProxyStringPtr As Long
-    Dim AutoProxy_ptr As Long
-    Dim AutoProxy_hSession As Long
-#End If
-#If Mac Then
-#Else
     Dim AutoProxy_IEProxyConfig As AUTOPROXY_IE_PROXY_CONFIG
     Dim AutoProxy_AutoProxyOptions As AUTOPROXY_OPTIONS
     Dim AutoProxy_ProxyInfo As AUTOPROXY_INFO
@@ -2343,16 +2334,18 @@ AutoProxy_TryIEFallback:
         AutoProxy_ProxyStringPtr = AutoProxy_IEProxyConfig.AutoProxy_lpszProxy
     End If
 
-    ' If there's a proxy string, convert it to a Basic string
+    ' If there's a proxy string, convert it to a VBA string
     If (AutoProxy_ProxyStringPtr <> 0) Then
-        AutoProxy_ptr = AutoProxy_SysAllocString(AutoProxy_ProxyStringPtr)
-        AutoProxy_CopyMemory VarPtr(ProxyServer), VarPtr(AutoProxy_ptr), 4
+        AutoProxy_Length = AutoProxy_lstrlenW(AutoProxy_ProxyStringPtr)
+        ProxyServer = VBA.String$(AutoProxy_Length, vbNullChar)
+        AutoProxy_CopyMemory StrPtr(ProxyServer), AutoProxy_ProxyStringPtr, AutoProxy_Length * 2
     End If
 
     ' Pick up any bypass string from the IEProxyConfig
     If (AutoProxy_IEProxyConfig.AutoProxy_lpszProxyBypass <> 0) Then
-        AutoProxy_ptr = AutoProxy_SysAllocString(AutoProxy_IEProxyConfig.AutoProxy_lpszProxyBypass)
-        AutoProxy_CopyMemory VarPtr(ProxyBypass), VarPtr(AutoProxy_ptr), 4
+        AutoProxy_Length = AutoProxy_lstrlenW(AutoProxy_IEProxyConfig.AutoProxy_lpszProxyBypass)
+        ProxyBypass = VBA.String$(AutoProxy_Length, vbNullChar)
+        AutoProxy_CopyMemory StrPtr(ProxyBypass), AutoProxy_IEProxyConfig.AutoProxy_lpszProxyBypass, AutoProxy_Length * 2
     End If
 
     ' Ensure WinHttp session is closed, an error might have occurred
